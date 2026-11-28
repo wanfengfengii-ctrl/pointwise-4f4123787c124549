@@ -1,0 +1,17 @@
+{
+  "registration": {"duet_id": "rehearsal", "device_id": "pad-1", "show_ids": ["A", "B"]},
+  "order_id": "cue-1",
+  "cases": [
+    {"name": "shared", "a": {"cue_id": "入场", "window": {"start": 1, "end": 2}}, "b": {"cue_id": "散场", "window": {"start": 2, "end": 3}}, "advance_before_b": 0, "b_status": 200, "ticks": [[1,"S",["A"]],[2,"L",["A","B"]],[3,"S",["B"]]]},
+    {"name": "shift", "a": {"cue_id": "入场", "window": {"start": 1, "end": 2}}, "b": {"cue_id": "候场", "window": {"start": 2, "end": 4}}, "advance_before_b": 1, "b_status": 200, "ticks": [[1,"S",["A"]],[2,"L",["A"]],[3,"S",["B"]],[4,"S",["B"]]]},
+    {"name": "conflict", "a": {"cue_id": "入场", "window": {"start": 1, "end": 2}}, "b": {"cue_id": "候场", "window": {"start": 2, "end": 3}}, "advance_before_b": 1, "b_status": 409, "ticks": [[1,"S",["A"]],[2,"L",["A"]],[3,null,[]]]},
+    {"name": "move_unstarted", "a": {"cue_id": "入场", "window": {"start": 2, "end": 4}}, "b": {"cue_id": "候场", "window": {"start": 2, "end": 3}}, "advance_before_b": 0, "b_status": 200, "ticks": [[1,null,[]],[2,"S",["B"]],[3,"S",["A","B"]],[4,"L",["A"]]]},
+    {"name": "no_backfill", "a": {"cue_id": "入场", "window": {"start": 1, "end": 2}}, "b": {"cue_id": "散场", "window": {"start": 2, "end": 4}}, "advance_before_b": 2, "b_status": 200, "ticks": [[1,"S",["A"]],[2,"L",["A"]],[3,"L",["B"]],[4,"S",["B"]]]}
+  ],
+  "choices_after_first_tick": {
+    "a": {"cue_id": "入场", "window": {"start": 1, "end": 3}},
+    "b_options": [{"cue_id": "散场", "window": {"start": 2, "end": 3}}, {"cue_id": "入场", "window": {"start": 2, "end": 3}}],
+    "b_status_if_a_started": [200, 409],
+    "b_status_if_silent": [409, 200]
+  }
+}
