@@ -10,6 +10,8 @@ def open_device_database(path):
 
 
 def initialize_device_database(db):
+    from device.duets import initialize_duets
+
     db.executescript('''
         BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS installations (
@@ -49,6 +51,7 @@ def initialize_device_database(db):
         );
         COMMIT;
     ''')
+    initialize_duets(db)
 
 
 @contextmanager

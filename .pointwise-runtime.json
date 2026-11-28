@@ -3,5 +3,7 @@
   "kind": "cli",
   "setup": [],
   "verify": ["python3", "-B", "check_project.py"],
-  "demo": ["python3", "-B", "-m", "tests.test_day", "DayTests.test_full_day"]
+  "demo": ["python3", "-B", "-m", "unittest", "-v",
+           "tests.test_day.DayTests.test_full_day",
+           "tests.test_duet.DuetDemoTests"]
 }

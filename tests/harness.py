@@ -146,6 +146,16 @@ class TheatreCase(unittest.TestCase):
         self.assertEqual(actual, status, result)
         return result
 
+    def register_duet(self, registration, status=200):
+        return self.post(('duets',), registration, status)
+
+    def duet_tick(self, beat, duet='rehearsal', status=200, via_relay=False):
+        target = self.relay_url if via_relay else self.device_url
+        actual, result = request_json(target, 'POST',
+                                      api_path('device', 'duets', duet, 'ticks'), {'beat': beat})
+        self.assertEqual(actual, status, result)
+        return result
+
     def hold_tick(self, show='evening', request=None):
         packet = example('raw_beats')['held_tick'] if request is None else dict(request)
         return HeldTick(self, show, packet['beat'])
@@ -168,6 +178,19 @@ class TheatreCase(unittest.TestCase):
             return db.execute('''
                 SELECT beat, vibration, order_id FROM tick_outputs WHERE show_id = ? ORDER BY beat
             ''', (show,)).fetchall()
+
+    def duet_ticks_in_db(self, duet='rehearsal'):
+        uri = self.device_db.as_uri() + '?mode=ro'
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            rows = db.execute('''
+                SELECT beat, vibration, vibration_id FROM duet_ticks
+                WHERE duet_id = ? ORDER BY beat
+            ''', (duet,)).fetchall()
+            owners = db.execute('''
+                SELECT beat, show_id, order_id FROM duet_owners
+                WHERE duet_id = ? ORDER BY beat, show_id
+            ''', (duet,)).fetchall()
+        return rows, owners
 
 
 class HeldTick:

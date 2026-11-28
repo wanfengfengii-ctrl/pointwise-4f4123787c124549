@@ -9,6 +9,9 @@ from codebook.catalog import finalize_codebook
 from codebook.model import CodebookDraft, CodeEntry
 from codebook.validation import InvalidCodebook
 from console.dispatch import DispatchConflict, confirm_order_handoff, load_order, submit_fixed_order
+from console.duets import (DuetConflict, confirm_duet, decide_duet_order, discard_duet,
+                           duet_for_show, encode_duet, load_duet, prepare_duet,
+                           prepare_duet_order, reconcile_duet_order)
 from console.reconciliation import ReceiptConflict, UnknownOrder, reconcile_fixed_order
 from console.shows import ShowConflict, UnknownRelease, UnknownShow, confirm_installation, open_show
 from console.storage import console_transaction, initialize_console_database, open_console_database
@@ -40,6 +43,13 @@ class DeviceClient:
             raise DispatchConflict(result.get('message', 'device rejected fixed order'))
         return result if status == 200 else None
 
+    def register_duet(self, duet_id, device_id, show_ids):
+        body = {'duet_id': duet_id, 'device_id': device_id, 'show_ids': list(show_ids)}
+        status, result = self._call('POST', api_path('device', 'duets'), body)
+        if status == 409:
+            raise DuetConflict(result.get('message', 'device rejected the duet registration'))
+        return result if status == 200 else None
+
     def fetch_first_receipt(self, show_id, order_id):
         status, result = self._call('GET', api_path('device', 'shows', show_id, 'receipts', order_id))
         return result if status == 200 else None
@@ -59,7 +69,7 @@ class ConsoleRequestHandler(JsonHandler):
             raise ApiError(422, 'unknown_codebook', str(error)) from error
         except (UnknownBook, UnknownOrder, UnknownPreview, UnknownRelease, UnknownShow) as error:
             raise ApiError(404, 'not_found', str(error)) from error
-        except (DispatchConflict, ReceiptConflict, ShowConflict) as error:
+        except (DispatchConflict, DuetConflict, ReceiptConflict, ShowConflict) as error:
             raise ApiError(409, 'conflict', str(error)) from error
 
     def _route_console(self, db, method, segments, body):
@@ -86,14 +96,20 @@ class ConsoleRequestHandler(JsonHandler):
                 return 201, encode_release_snapshot(release)
             if segments == ('shows',):
                 return self._open_show(db, body)
+            if segments == ('duets',):
+                return self._register_duet(db, body)
             if len(segments) == 3 and segments[0] == 'shows':
                 show_id = identifier(segments[1], 'show_id')
                 if segments[2] == 'cues':
                     return self._submit_order(db, show_id, body)
                 if segments[2] == 'reconcile':
                     order_id = identifier(body.get('order_id'), 'order_id')
-                    receipt = reconcile_fixed_order(db, show_id, order_id,
-                                                    self.server.device.fetch_first_receipt)
+                    if duet_for_show(db, show_id) is not None:
+                        receipt = reconcile_duet_order(db, show_id, order_id,
+                                                       self.server.device.fetch_first_receipt)
+                    else:
+                        receipt = reconcile_fixed_order(db, show_id, order_id,
+                                                        self.server.device.fetch_first_receipt)
                     if receipt is None:
                         return 202, {'status': 'pending', 'order_id': order_id}
                     return 200, {'status': 'received', 'receipt': receipt.evidence}
@@ -125,6 +141,37 @@ class ConsoleRequestHandler(JsonHandler):
         status = 200 if show.installation is not None else 202
         return status, asdict(show) | {'status': show.status}
 
+    def _register_duet(self, db, body):
+        duet_id = identifier(body.get('duet_id'), 'duet_id')
+        device_id = identifier(body.get('device_id'), 'device_id')
+        show_ids = body.get('show_ids')
+        if not isinstance(show_ids, list) or len(show_ids) != 2 or any(
+                not isinstance(show_id, str) or not show_id.strip() for show_id in show_ids):
+            raise ApiError(422, 'invalid_field', 'show_ids must hold two nonempty show ids')
+        if len(set(show_ids)) != 2:
+            raise DuetConflict('a duet needs two distinct show ids')
+
+        with console_transaction(db):
+            duet = prepare_duet(db, duet_id, device_id, tuple(show_ids))
+        if duet.status == 'registered':
+            return 200, encode_duet(duet)
+        try:
+            proof = self.server.device.register_duet(duet_id, device_id, duet.show_ids)
+        except DuetConflict:
+            with console_transaction(db):
+                discard_duet(db, duet_id)
+            raise
+        if proof is not None and proof.get('status') == 'registered':
+            try:
+                with console_transaction(db):
+                    duet = confirm_duet(db, duet_id, proof)
+            except DuetConflict:
+                with console_transaction(db):
+                    discard_duet(db, duet_id)
+                raise
+            return 200, encode_duet(duet)
+        return 202, encode_duet(duet)
+
     def _submit_order(self, db, show_id, body):
         from console.shows import load_show
 
@@ -132,9 +179,20 @@ class ConsoleRequestHandler(JsonHandler):
         cue_id = identifier(body.get('cue_id'), 'cue_id')
         slot_id = positive_integer(body['slot_id'], 'slot_id') if 'slot_id' in body else None
         with console_transaction(db):
-            order = submit_fixed_order(db, show_id, order_id, cue_id, slot_id)
-            show = load_show(db, show_id)
+            duet = duet_for_show(db, show_id)
+            order = None
+            if duet is not None:
+                order, decision, start_beat, message = prepare_duet_order(
+                    db, show_id, order_id, cue_id, slot_id)
+                show = load_show(db, show_id)
+            else:
+                order = submit_fixed_order(db, show_id, order_id, cue_id, slot_id)
+                show = load_show(db, show_id)
+                decision, start_beat, message = None, None, None
         packet = order.for_device(show.release_id)
+        if duet is not None:
+            return self._submit_duet_order(db, show_id, order, duet, decision, start_beat,
+                                           message, packet)
         if not order.handed_off:
             proof = self.server.device.submit_fixed_order(show_id, packet)
             if (proof is not None and type(proof.get('release_id')) is int
@@ -146,6 +204,30 @@ class ConsoleRequestHandler(JsonHandler):
                 order = load_order(db, show_id, order_id)
         status = 'accepted' if order.handed_off else 'pending_dispatch'
         return (200 if order.handed_off else 202), packet | {'show_id': show_id, 'status': status}
+
+    def _submit_duet_order(self, db, show_id, order, duet, decision, start_beat, message,
+                           packet):
+        if decision == 'accepted':
+            return 200, packet | {'show_id': show_id, 'duet_id': duet.duet_id,
+                                  'start_beat': start_beat, 'status': 'accepted'}
+        if decision == 'rejected':
+            raise DuetConflict(message or 'the duet rejected this order')
+        if decision == 'pending':
+            # A prior attempt was recorded; resolve it with the device.
+            pass
+        try:
+            proof = self.server.device.submit_fixed_order(show_id, packet)
+        except DispatchConflict as error:
+            with console_transaction(db):
+                decide_duet_order(db, order, 'rejected', str(error), None)
+            raise DuetConflict(str(error)) from error
+        if proof is not None and proof.get('status') == 'accepted':
+            with console_transaction(db):
+                decide_duet_order(db, order, 'accepted', None, proof.get('start_beat'))
+            return 200, packet | {'show_id': show_id, 'duet_id': duet.duet_id,
+                                  'start_beat': proof.get('start_beat'), 'status': 'accepted'}
+        return 202, packet | {'show_id': show_id, 'duet_id': duet.duet_id,
+                              'status': 'pending_dispatch'}
 
 
 def serve_console(database_path, device_url, port=8765):
